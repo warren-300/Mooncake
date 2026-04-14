@@ -538,6 +538,25 @@ std::shared_ptr<MetadataStoragePlugin> MetadataStoragePlugin::Create(
     if (parsed_conn_string.first == "etcd") {
         return std::make_shared<EtcdStoragePlugin>(parsed_conn_string.second);
     }
+    if (parsed_conn_string.first == "config") {
+        // TLS enabled etcd connection with configuration file
+        const char *configPath = parsed_conn_string.second.c_str();
+        char *err_msg = nullptr;
+
+        // Use new TLS-enabled client
+        auto ret = NewEtcdClientWithConfig((char *)configPath, &err_msg);
+        if (ret) {
+            LOG(ERROR) << "EtcdStoragePlugin: unable to load config from "
+                       << configPath << ": " << err_msg;
+            // free the memory for storing error message
+            if (err_msg) {
+                free(err_msg);
+            }
+            return nullptr;
+        }
+
+        return std::make_shared<EtcdStoragePlugin>(parsed_conn_string.second);
+    }
 #endif  // USE_ETCD
 
 #ifdef USE_REDIS

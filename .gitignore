@@ -198,3 +198,39 @@ mooncake-wheel/mooncake/transfer_engine_bench
 
 # Claude Code Memory
 CLAUDE.md
+
+# Mooncake etcd TLS - Certificate files and sensitive data
+# Certificate files (should never be committed)
+*.pem
+*.key
+*.crt
+*.csr
+*.srl
+certs/
+etcd_server_certs/
+server_certs/
+
+# TLS configuration files with sensitive data
+*_config.yaml
+!configs/etcd_config.yaml.example
+etcd_config.yaml
+test_tls_config*.yaml
+
+# TLS backup and temporary files
+*.backup
+certs.backup*/
+certs/backups/
+
+# Temporary test files
+test_etcd_tls_integration.go
+test_etcd.sh
+test_tls_*.yaml
+
+# Build artifacts
+mooncake-common/etcd/libetcd_wrapper.so
+mooncake-common/etcd/libetcd_wrapper.h
+
+# Temporary certificate directories
+/tmp/test_cert_rotation/
+/tmp/cert_backup_*
+/tmp/bad-*.pem

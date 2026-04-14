@@ -1,6 +1,7 @@
 package main
 
 /*
+#cgo LDFLAGS: -lm
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -9,10 +10,16 @@ import "C"
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"fmt"
+	"io/ioutil"
+	"os"
 	"strings"
 	"sync"
 	"time"
 
+	"gopkg.in/yaml.v3"
 	clientv3 "go.etcd.io/etcd/client/v3"
 )
 
@@ -423,6 +430,217 @@ func EtcdStoreCancelKeepAliveWrapper(leaseId int64, errMsg **C.char) int {
         return -1
     }
     return 0
+}
+
+// TLS Configuration Structure
+type EtcdTLSConfig struct {
+	CACert             string `yaml:"ca_cert"`
+	ClientCert         string `yaml:"client_cert"`
+	ClientKey          string `yaml:"client_key"`
+	ServerNameOverride string `yaml:"server_name_override"`
+	InsecureSkipVerify bool   `yaml:"insecure_skip_verify"`
+}
+
+// Etcd Configuration Structure
+type EtcdConfig struct {
+	Endpoints   []string       `yaml:"endpoints"`
+	TLS         *EtcdTLSConfig `yaml:"tls"`
+	DialTimeout string         `yaml:"dial_timeout"`
+}
+
+// Load Etcd configuration from YAML file
+func LoadEtcdConfig(configPath string) (*EtcdConfig, error) {
+	data, err := ioutil.ReadFile(configPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read config file: %w", err)
+	}
+
+	var config struct {
+		Etcd EtcdConfig `yaml:"etcd"`
+	}
+
+	if err := yaml.Unmarshal(data, &config); err != nil {
+		return nil, fmt.Errorf("failed to parse config file: %w", err)
+	}
+
+	// Validate configuration
+	if len(config.Etcd.Endpoints) == 0 {
+		return nil, fmt.Errorf("no etcd endpoints configured")
+	}
+
+	if config.Etcd.TLS == nil {
+		return nil, fmt.Errorf("TLS configuration is required")
+	}
+
+	// Validate certificate files
+	if err := validateCertFiles(config.Etcd.TLS); err != nil {
+		return nil, fmt.Errorf("certificate validation failed: %w", err)
+	}
+
+	// Set default timeout if not specified
+	if config.Etcd.DialTimeout == "" {
+		config.Etcd.DialTimeout = "5s"
+	}
+
+	return &config.Etcd, nil
+}
+
+// Validate certificate files exist and are readable
+func validateCertFiles(tlsConfig *EtcdTLSConfig) error {
+	requiredFiles := map[string]string{
+		"CA certificate":     tlsConfig.CACert,
+		"Client certificate": tlsConfig.ClientCert,
+		"Client key":        tlsConfig.ClientKey,
+	}
+
+	for name, path := range requiredFiles {
+		if path == "" {
+			return fmt.Errorf("%s path is empty", name)
+		}
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			return fmt.Errorf("%s file does not exist: %s", name, path)
+		}
+		if err := checkFileReadable(path); err != nil {
+			return fmt.Errorf("%s file is not readable: %s: %w", name, path, err)
+		}
+	}
+
+	return nil
+}
+
+// Check if file is readable
+func checkFileReadable(path string) error {
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	return nil
+}
+
+// Create TLS configuration from EtcdTLSConfig
+func createTLSConfig(tlsConfig *EtcdTLSConfig) (*tls.Config, error) {
+	// Load CA certificate
+	caCert, err := ioutil.ReadFile(tlsConfig.CACert)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read CA certificate: %w", err)
+	}
+
+	caCertPool := x509.NewCertPool()
+	caCertPool.AppendCertsFromPEM(caCert)
+
+	// Load client certificate and key
+	cert, err := tls.LoadX509KeyPair(tlsConfig.ClientCert, tlsConfig.ClientKey)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load client certificate: %w", err)
+	}
+
+	// Create TLS configuration
+	tlsCfg := &tls.Config{
+		RootCAs:            caCertPool,
+		Certificates:       []tls.Certificate{cert},
+		ServerName:         tlsConfig.ServerNameOverride,
+		InsecureSkipVerify: tlsConfig.InsecureSkipVerify,
+		MinVersion:         tls.VersionTLS12,
+	}
+
+	return tlsCfg, nil
+}
+
+//export NewEtcdClientWithConfig
+func NewEtcdClientWithConfig(configPath *C.char, errMsg **C.char) int {
+	globalMutex.Lock()
+	defer globalMutex.Unlock()
+	if globalClient != nil {
+		*errMsg = C.CString("etcd client already initialized")
+		return -1
+	}
+
+	// Load configuration
+	config, err := LoadEtcdConfig(C.GoString(configPath))
+	if err != nil {
+		*errMsg = C.CString(fmt.Sprintf("Failed to load config: %v", err))
+		return -1
+	}
+
+	// Create TLS configuration
+	tlsConfig, err := createTLSConfig(config.TLS)
+	if err != nil {
+		*errMsg = C.CString(fmt.Sprintf("Failed to create TLS config: %v", err))
+		return -1
+	}
+
+	// Parse timeout
+	timeout, err := time.ParseDuration(config.DialTimeout)
+	if err != nil {
+		*errMsg = C.CString(fmt.Sprintf("Invalid dial timeout: %v", err))
+		return -1
+	}
+
+	// Create etcd client with TLS
+	MaxMsgSize := 32 * 1024 * 1024
+	cli, err := clientv3.New(clientv3.Config{
+		Endpoints:          config.Endpoints,
+		DialTimeout:        timeout,
+		TLS:                tlsConfig,
+		MaxCallSendMsgSize: MaxMsgSize,
+		MaxCallRecvMsgSize: MaxMsgSize,
+	})
+
+	if err != nil {
+		*errMsg = C.CString(fmt.Sprintf("Failed to create etcd client: %v", err))
+		return -1
+	}
+
+	globalClient = cli
+	globalRefCount++
+	return 0
+}
+
+//export NewStoreEtcdClientWithConfig
+func NewStoreEtcdClientWithConfig(configPath *C.char, errMsg **C.char) int {
+	storeMutex.Lock()
+	defer storeMutex.Unlock()
+	if storeClient != nil {
+		*errMsg = C.CString("etcd client can be initialized only once")
+		return -2
+	}
+
+	// Load configuration
+	config, err := LoadEtcdConfig(C.GoString(configPath))
+	if err != nil {
+		*errMsg = C.CString(fmt.Sprintf("Failed to load config: %v", err))
+		return -1
+	}
+
+	// Create TLS configuration
+	tlsConfig, err := createTLSConfig(config.TLS)
+	if err != nil {
+		*errMsg = C.CString(fmt.Sprintf("Failed to create TLS config: %v", err))
+		return -1
+	}
+
+	// Parse timeout
+	timeout, err := time.ParseDuration(config.DialTimeout)
+	if err != nil {
+		*errMsg = C.CString(fmt.Sprintf("Invalid dial timeout: %v", err))
+		return -1
+	}
+
+	// Create etcd client with TLS
+	cli, err := clientv3.New(clientv3.Config{
+		Endpoints:   config.Endpoints,
+		DialTimeout: timeout,
+		TLS:         tlsConfig,
+	})
+
+	if err != nil {
+		*errMsg = C.CString(fmt.Sprintf("Failed to create etcd client: %v", err))
+		return -1
+	}
+
+	storeClient = cli
+	return 0
 }
 
 func main() {}

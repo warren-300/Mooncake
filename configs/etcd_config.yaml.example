@@ -1,0 +1,46 @@
+# Mooncake etcd TLS Configuration
+# This file contains TLS configuration for Mooncake etcd connections
+
+etcd:
+  # etcd server endpoints
+  # Replace these with your actual etcd cluster endpoints
+  endpoints:
+    - "https://localhost:2379"
+    # - "https://etcd1.example.com:2379"
+    # - "https://etcd2.example.com:2379"
+    # - "https://etcd3.example.com:2379"
+
+  # TLS certificate configuration
+  tls:
+    # CA certificate (for verifying etcd server identity)
+    ca_cert: "/etc/mooncake/certs/ca.pem"
+
+    # Client certificate (for proving client identity to etcd)
+    client_cert: "/etc/mooncake/certs/client.pem"
+
+    # Client private key (MUST be kept secure!)
+    # Ensure this file has proper permissions (600 or 400)
+    client_key: "/etc/mooncake/certs/client-key.pem"
+
+    # Server name override (optional, used for SNI - Server Name Indication)
+    # Set this if the certificate Common Name doesn't match the endpoint hostname
+    server_name_override: "localhost"
+
+    # Skip CA verification (ONLY for testing environments!)
+    # WARNING: Setting this to true exposes you to man-in-the attacks!
+    insecure_skip_verify: false
+
+  # Connection timeout settings
+  dial_timeout: "5s"
+  request_timeout: "10s"
+
+# Notes for production deployment:
+# 1. Use absolute paths for certificate files
+# 2. Ensure certificate files have correct permissions:
+#    - Private keys: 600 (owner read/write only)
+#    - Certificates: 644 (owner read/write, group/others read)
+# 3. Keep backup copies of certificates in secure locations
+# 4. Set up certificate expiry monitoring
+# 5. Use strong encryption for private keys at rest
+# 6. Rotate certificates regularly (recommended: 60-90 days)
+# 7. Use different certificates for different environments (dev/test/prod)
